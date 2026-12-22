@@ -4172,8 +4172,20 @@ do
 		return menu_open
 	end)
 
-	run_service["BindToRenderStep"](run_service, "HollowMouseUnlock", Enum["RenderPriority"]["Last"]["Value"], function()
-		if menu_open and user_input_service["MouseBehavior"] ~= Enum["MouseBehavior"]["Default"] then
+	local unlock_gui = Instance.new("ScreenGui")
+	unlock_gui["Name"] = "HollowUnlock"
+	unlock_gui["ResetOnSpawn"] = false
+	unlock_gui["Parent"] = cloneref(game:GetService("Players"))["LocalPlayer"]:WaitForChild("PlayerGui")
+
+	local unlock_button = Instance.new("TextButton")
+	unlock_button["Size"] = UDim2.fromOffset(0, 0)
+	unlock_button["BackgroundTransparency"] = 1
+	unlock_button["Text"] = ""
+	unlock_button["Parent"] = unlock_gui
+
+	run_service["BindToRenderStep"](run_service, "HollowMouseUnlock", 2 ^ 30, function()
+		unlock_button["Modal"] = menu_open
+		if menu_open then
 			user_input_service["MouseBehavior"] = Enum["MouseBehavior"]["Default"]
 		end
 	end)
@@ -8654,6 +8666,7 @@ do
 			env["_JUJU"] = nil
 
 			pcall(run_service["UnbindFromRenderStep"], run_service, "HollowMouseUnlock")
+			unlock_gui:Destroy()
 
 			for _, group in menu["groups"] do
 				for _, tab in group["tabs"] do
