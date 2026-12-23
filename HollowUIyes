@@ -26,7 +26,13 @@ end
 
 local file_path = getgenv().custom_folder or "juju recode"
 local user_input_service = cloneref(game:GetService("UserInputService"))
-local get_mouse_location = user_input_service["GetMouseLocation"]
+local pointer_position = nil
+local get_mouse_location = function(service)
+	if pointer_position then
+		return pointer_position
+	end
+	return service["GetMouseLocation"](service)
+end
 local players_service = cloneref(game:GetService("Players"))
 local local_player = players_service["LocalPlayer"]
 local mouse = local_player:GetMouse()
@@ -166,6 +172,8 @@ do
 	end
 end
 
+local pointer_move = signal["new"]()
+
 -- > ( tween library )
 
 local active_tweens = {
@@ -285,13 +293,13 @@ local menu = {
 		["accent"] = color3_fromrgb(255, 255, 255),
 		["active_text"] = color3_fromrgb(197, 197, 197),
 		["keybind_text"] = color3_fromrgb(197, 197, 197),
-		["border"] = color3_fromrgb(24, 24, 24),
+		["border"] = color3_fromrgb(70, 84, 108),
 		["inactive_text"] = color3_fromrgb(75, 75, 75),
 		["highlighted"] = color3_fromrgb(55, 55, 55),
 		["dark_text"] = color3_fromrgb(85, 85, 85),
 		["image"] = color3_fromrgb(89, 89, 89),
-		["section"] = color3_fromrgb(6, 6, 6),
-		["background"] = color3_fromrgb(0, 0, 0),
+		["section"] = color3_fromrgb(31, 40, 56),
+		["background"] = color3_fromrgb(20, 27, 40),
 		["success"] = color3_fromrgb(255, 255, 255),
 		["error"] = color3_fromrgb(90, 90, 90),
 		["alert"] = color3_fromrgb(60, 60, 60),
@@ -312,6 +320,7 @@ local menu = {
 
 local drawing
 local drawing_proxy
+local update_proxy_root
 
 do
 	-- > ( file system )
@@ -499,8 +508,22 @@ do
 	local cog_image_data = base64_decode(
 		"iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAMAAAC67D+PAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAGUExURf///wAAAFXC034AAAACdFJOU/8A5bcwSgAAAAlwSFlzAAAQKAAAECgBJz8A6wAAABh0RVh0U29mdHdhcmUAUGFpbnQuTkVUIDUuMS4y+7wDtgAAALZlWElmSUkqAAgAAAAFABoBBQABAAAASgAAABsBBQABAAAAUgAAACgBAwABAAAAAgAAADEBAgAQAAAAWgAAAGmHBAABAAAAagAAAAAAAAB3mgEA6AMAAHeaAQDoAwAAUGFpbnQuTkVUIDUuMS4yAAMAAJAHAAQAAAAwMjMwAaADAAEAAAABAAAABaAEAAEAAACUAAAAAAAAAAIAAQACAAQAAABSOTgAAgAHAAQAAAAwMTAwAAAAAEyPNqYn0aVIAAAALElEQVQYV2NgBAIGCAmioQhIQACQCZaGYBAJoZGYSApgUhATYAiikJGRkREACr4AMZ+SUSoAAAAASUVORK5CYII="
 	)
-	local menu_position =
-		udim2_new(0, camera["ViewportSize"]["X"] / 2 - 575 / 2, 0, camera["ViewportSize"]["Y"] / 2 - 450 * 0.5)
+	local menu_viewport = camera["ViewportSize"]
+	local mobile_layout = user_input_service["TouchEnabled"] and math.min(menu_viewport["X"], menu_viewport["Y"]) <= 1100
+	local ui_scale = 1
+	if mobile_layout then
+		ui_scale = clamp(
+			math.min(0.82, (menu_viewport["X"] - 24) / 575, (menu_viewport["Y"] - 44) / 450),
+			0.38,
+			0.82
+		)
+	end
+	local menu_position = udim2_new(
+		0,
+		(menu_viewport["X"] / ui_scale - 575) / 2,
+		0,
+		(menu_viewport["Y"] / ui_scale - 450) / 2
+	)
 
 	local half_transparency = { Transparency = 0.5 }
 	local stop_panel_search = nil
@@ -537,8 +560,14 @@ do
 	drawing_proxy.new = identifyexecutor() == "AWP"
 			and LPH_NO_VIRTUALIZE(function(class, properties)
 				local object = create1(class)
+				local scale_root = properties["UiScaleRoot"] == true
+				properties["UiScaleRoot"] = nil
 
 				local proxy = setmetatable({
+					["class"] = class,
+					["ui_scale_root"] = scale_root,
+					["rounding"] = 0,
+					["thickness"] = 0,
 					["position"] = udim2_new(0, 0, 0, 0),
 					["real_position"] = vector2_new(0, 0),
 					["size"] = class == "Text" and 12 or udim2_new(0, 0, 0, 0),
@@ -570,8 +599,14 @@ do
 			end)
 		or LPH_NO_VIRTUALIZE(function(class, properties)
 			local object = create1(class)
+			local scale_root = properties["UiScaleRoot"] == true
+			properties["UiScaleRoot"] = nil
 
 			local proxy = setmetatable({
+				["class"] = class,
+				["ui_scale_root"] = scale_root,
+				["rounding"] = 0,
+				["thickness"] = 0,
 				["position"] = udim2_new(0, 0, 0, 0),
 				["real_position"] = vector2_new(0, 0),
 				["size"] = class == "Text" and 12 or udim2_new(0, 0, 0, 0),
@@ -604,19 +639,33 @@ do
 		local rawget = rawget
 		local type = type
 
+		local function get_proxy_scale(proxy)
+			local current = proxy
+			while current do
+				if rawget(current, "ui_scale_root") then
+					return ui_scale
+				end
+				current = rawget(current, "parent")
+			end
+			return 1
+		end
+
 		local update_proxy_position
 		update_proxy_position = LPH_NO_VIRTUALIZE(function(proxy, position)
 			local parent = rawget(proxy, "parent")
+			local scale = get_proxy_scale(proxy)
+			local offset_x = position["X"]["Offset"] * scale
+			local offset_y = position["Y"]["Offset"] * scale
 			local real_position = parent and parent["real_position"]
-				or vector2_new(position["X"]["Offset"], position["Y"]["Offset"])
+				or vector2_new(offset_x, offset_y)
 
 			if parent then
 				local parent_position = parent["real_position"]
 				local real_parent_size = parent["real_size"]
 
 				real_position = vector2_new(
-					(parent_position["X"] + real_parent_size["X"] * position["X"]["Scale"]) + position["X"]["Offset"],
-					(parent_position["Y"] + real_parent_size["Y"] * position["Y"]["Scale"]) + position["Y"]["Offset"]
+					(parent_position["X"] + real_parent_size["X"] * position["X"]["Scale"]) + offset_x,
+					(parent_position["Y"] + real_parent_size["Y"] * position["Y"]["Scale"]) + offset_y
 				)
 			end
 
@@ -657,14 +706,17 @@ do
 			end
 
 			local parent = rawget(proxy, "parent")
-			local real_size = parent and parent["real_size"] or vector2_new(size["X"]["Offset"], size["Y"]["Offset"])
+			local scale = get_proxy_scale(proxy)
+			local offset_x = size["X"]["Offset"] * scale
+			local offset_y = size["Y"]["Offset"] * scale
+			local real_size = parent and parent["real_size"] or vector2_new(offset_x, offset_y)
 
 			if parent then
 				local parent_size = parent["real_size"]
 
 				real_size = vector2_new(
-					(parent_size["X"] * size["X"]["Scale"]) + size["X"]["Offset"],
-					(parent_size["Y"] * size["Y"]["Scale"]) + size["Y"]["Offset"]
+					(parent_size["X"] * size["X"]["Scale"]) + offset_x,
+					(parent_size["Y"] * size["Y"]["Scale"]) + offset_y
 				)
 			end
 
@@ -681,6 +733,33 @@ do
 			end
 		end)
 
+		local function update_proxy_scalars(proxy)
+			local scale = get_proxy_scale(proxy)
+			local object = rawget(proxy, "object")
+			local text_size = rawget(proxy, "size")
+			if rawget(proxy, "class") == "Text" and type(text_size) == "number" then
+				object["Size"] = mobile_layout and math.max(7, text_size * scale) or text_size
+			end
+			local rounding = rawget(proxy, "rounding")
+			if rounding ~= 0 then
+				object["Rounding"] = rounding * scale
+			end
+			local thickness = rawget(proxy, "thickness")
+			if thickness ~= 0 then
+				object["Thickness"] = thickness * scale
+			end
+			local children = rawget(proxy, "children")
+			for i = 1, #children do
+				update_proxy_scalars(children[i])
+			end
+		end
+
+		update_proxy_root = function(proxy)
+			update_proxy_size(proxy, rawget(proxy, "size"))
+			update_proxy_position(proxy, rawget(proxy, "position"))
+			update_proxy_scalars(proxy)
+		end
+
 		function drawing_proxy:__newindex(property, value)
 			if property == "Position" or property == "tween_position" then
 				self["position"] = value
@@ -694,6 +773,7 @@ do
 				self["parent"] = value
 				update_proxy_position(self, self["position"])
 				update_proxy_visibility(self, self["visible"])
+				update_proxy_scalars(self)
 
 				if type(self["size"]) ~= "number" and not self["skip"] then
 					update_proxy_size(self, self["size"])
@@ -701,6 +781,16 @@ do
 			elseif property == "Visible" then
 				self["visible"] = value
 				update_proxy_visibility(self, value)
+			elseif property == "Size" and type(value) == "number" and self["class"] == "Text" then
+				self["size"] = value
+				local scaled_size = value * get_proxy_scale(self)
+				self["object"][property] = mobile_layout and math.max(7, scaled_size) or value
+			elseif property == "Rounding" and type(value) == "number" then
+				self["rounding"] = value
+				self["object"][property] = value * get_proxy_scale(self)
+			elseif property == "Thickness" and type(value) == "number" then
+				self["thickness"] = value
+				self["object"][property] = value * get_proxy_scale(self)
 			elseif
 				(property == "Size" or property == "tween_size")
 				and type(value) ~= "number"
@@ -737,10 +827,11 @@ do
 	})
 
 	local frame = drawing_proxy["new"]("Image", {
+		["UiScaleRoot"] = true,
 		["Position"] = menu_position,
 		["Size"] = udim2_new(0, 575, 0, 450),
 		["Color"] = menu["colors"]["background"],
-		["Rounding"] = 4,
+		["Rounding"] = 12,
 		["Data"] = pixel_image_data,
 		["Transparency"] = 1,
 		["Visible"] = false,
@@ -750,7 +841,7 @@ do
 		["Position"] = udim2_new(0, 1, 0, 1),
 		["Size"] = udim2_new(1, -2, 1, -2),
 		["Color"] = menu["colors"]["section"],
-		["Rounding"] = 4,
+		["Rounding"] = 11,
 		["Data"] = pixel_image_data,
 		["Transparency"] = 1,
 		["Parent"] = frame,
@@ -927,6 +1018,7 @@ do
 	})
 
 	local drag_frame = drawing_proxy["new"]("Image", {
+		["UiScaleRoot"] = true,
 		["Position"] = menu_position,
 		["Size"] = udim2_new(0, 575, 0, 450),
 		["Color"] = menu["colors"]["background"],
@@ -1580,6 +1672,7 @@ do
 	local click_connections = {}
 	local hovering_objects = {}
 	local active_typing = nil
+	local mobile_typing_box = nil
 
 	local type_line = drawing_proxy["new"]("Square", {
 		["Position"] = udim2_new(0, 0, 0, 0),
@@ -1778,6 +1871,14 @@ do
 		end
 
 		context_action_service:UnbindAction(context_action_typing)
+		if mobile_typing_box then
+			local old_mobile_box = mobile_typing_box
+			mobile_typing_box = nil
+			pcall(function()
+				old_mobile_box:ReleaseFocus()
+				old_mobile_box:Destroy()
+			end)
+		end
 	end
 
 	local stop_search = function()
@@ -1836,6 +1937,9 @@ do
 
 			context_action_service:BindAction(context_action_typing, function(_, state, input)
 				if state == Enum["UserInputState"]["Begin"] then
+					if mobile_layout and mobile_typing_box then
+						return Enum["ContextActionResult"]["Pass"]
+					end
 					local keycode = input["KeyCode"]
 					local is_enter = keycode == enter
 					local last_input = current_input
@@ -1916,6 +2020,76 @@ do
 			end, false, unpack(items))
 
 			label["Text"] = ""
+
+			if mobile_layout then
+				local mobile_box = Instance.new("TextBox")
+				mobile_box.Name = "HollowMobileTextInput"
+				mobile_box.Size = UDim2.fromOffset(2, 2)
+				mobile_box.Position = UDim2.fromOffset(2, 2)
+				mobile_box.BackgroundTransparency = 1
+				mobile_box.TextTransparency = 1
+				mobile_box.ClearTextOnFocus = false
+				mobile_box.MultiLine = false
+				mobile_box.Text = ""
+				mobile_box.Parent = hui
+				mobile_typing_box = mobile_box
+				local updating_mobile_text = false
+
+				mobile_box:GetPropertyChangedSignal("Text"):Connect(function()
+					if mobile_typing_box ~= mobile_box or updating_mobile_text then
+						return
+					end
+
+					local text = mobile_box.Text or ""
+					if numbers then
+						text = text:gsub("[^0-9,.]", "")
+					elseif not allow_all then
+						text = text:gsub("[^A-Za-z ,.]", "")
+					end
+
+					label["Text"] = text
+					while #text > 0 and label["TextBounds"]["X"] > limit do
+						text = text:sub(1, -2)
+						label["Text"] = text
+					end
+
+					if mobile_box.Text ~= text then
+						updating_mobile_text = true
+						mobile_box.Text = text
+						updating_mobile_text = false
+					end
+
+					current_input = text
+					if not only_on_enter then
+						callback(current_input)
+					end
+				end)
+
+				mobile_box.FocusLost:Connect(function(enter_pressed)
+					if mobile_typing_box ~= mobile_box then
+						return
+					end
+					mobile_typing_box = nil
+					local final_text = current_input
+					pcall(function()
+						mobile_box:Destroy()
+					end)
+					stop_typing()
+					if enter_pressed and allow_enter then
+						if searching then
+							stop_search()
+						end
+						if actives["panel"] then
+							stop_panel_search()
+						end
+						callback(final_text)
+					end
+				end)
+
+				pcall(function()
+					mobile_box:CaptureFocus()
+				end)
+			end
 		end
 	)
 
@@ -2110,10 +2284,25 @@ do
 		start_typing(search_text, 51, do_search, false, true, true, false)
 	end
 
+	local mobile_key_picker = nil
 	local stop_binding = function(key)
 		context_action_service:UnbindCoreAction(context_action_typing_core)
+		if mobile_key_picker then
+			pcall(function()
+				mobile_key_picker:Destroy()
+			end)
+			mobile_key_picker = nil
+		end
+		if not actives["binding"] then
+			return
+		end
+		local binding_element = actives["binding"]
+		local binding_label = binding_element["drawings"]["keybind_text"]
+		if binding_label["Text"] == "..." then
+			binding_element:set_key(binding_element["key"])
+		end
 		tween(
-			actives["binding"]["drawings"]["keybind_text"],
+			binding_label,
 			{ ["Color"] = menu["colors"]["dark_text"] },
 			circular,
 			out,
@@ -2138,6 +2327,132 @@ do
 		keybind_border["Position"] = udim2_new(1, -size, 0, 0)
 		keybind_inside["Size"] = udim2_new(0, size - 2, 0, 10)
 		keybind_text["Position"] = udim2_new(0, (size - 2) / 2, 0, -2)
+
+		if mobile_layout then
+			local old_picker = hui:FindFirstChild("HollowMobileKeyPicker")
+			if old_picker then
+				old_picker:Destroy()
+			end
+
+			local picker_gui = Instance.new("ScreenGui")
+			picker_gui.Name = "HollowMobileKeyPicker"
+			picker_gui.ResetOnSpawn = false
+			picker_gui.DisplayOrder = 1000001
+			picker_gui.Parent = hui
+			mobile_key_picker = picker_gui
+
+			local panel = Instance.new("Frame")
+			panel.AnchorPoint = Vector2.new(0.5, 0.5)
+			panel.Position = UDim2.fromScale(0.5, 0.5)
+			panel.Size = UDim2.fromOffset(300, 270)
+			panel.BackgroundColor3 = Color3.fromRGB(31, 43, 62)
+			panel.BackgroundTransparency = 0.12
+			panel.BorderSizePixel = 0
+			panel.Parent = picker_gui
+
+			local panel_corner = Instance.new("UICorner")
+			panel_corner.CornerRadius = UDim.new(0, 18)
+			panel_corner.Parent = panel
+
+			local panel_stroke = Instance.new("UIStroke")
+			panel_stroke.Color = Color3.fromRGB(190, 210, 240)
+			panel_stroke.Transparency = 0.55
+			panel_stroke.Thickness = 1
+			panel_stroke.Parent = panel
+
+			local title = Instance.new("TextLabel")
+			title.BackgroundTransparency = 1
+			title.Position = UDim2.fromOffset(15, 10)
+			title.Size = UDim2.new(1, -60, 0, 28)
+			title.Font = Enum.Font.GothamSemibold
+			title.Text = "Choisir une touche"
+			title.TextColor3 = Color3.fromRGB(245, 248, 255)
+			title.TextSize = 15
+			title.TextXAlignment = Enum.TextXAlignment.Left
+			title.Parent = panel
+
+			local close_button = Instance.new("TextButton")
+			close_button.AnchorPoint = Vector2.new(1, 0)
+			close_button.Position = UDim2.new(1, -10, 0, 9)
+			close_button.Size = UDim2.fromOffset(28, 28)
+			close_button.BackgroundColor3 = Color3.fromRGB(76, 91, 116)
+			close_button.BackgroundTransparency = 0.15
+			close_button.BorderSizePixel = 0
+			close_button.Font = Enum.Font.GothamBold
+			close_button.Text = "×"
+			close_button.TextColor3 = Color3.fromRGB(255, 255, 255)
+			close_button.TextSize = 19
+			close_button.Parent = panel
+			local close_corner = Instance.new("UICorner")
+			close_corner.CornerRadius = UDim.new(0, 9)
+			close_corner.Parent = close_button
+			close_button.Activated:Connect(function()
+				stop_binding()
+			end)
+
+			local key_grid = Instance.new("ScrollingFrame")
+			key_grid.Position = UDim2.fromOffset(12, 46)
+			key_grid.Size = UDim2.new(1, -24, 1, -58)
+			key_grid.BackgroundTransparency = 1
+			key_grid.BorderSizePixel = 0
+			key_grid.ScrollBarThickness = 3
+			key_grid.CanvasSize = UDim2.fromOffset(0, 0)
+			key_grid.Parent = panel
+
+			local grid_layout = Instance.new("UIGridLayout")
+			grid_layout.CellSize = UDim2.fromOffset(84, 30)
+			grid_layout.CellPadding = UDim2.fromOffset(5, 5)
+			grid_layout.SortOrder = Enum.SortOrder.LayoutOrder
+			grid_layout.Parent = key_grid
+			grid_layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+				key_grid.CanvasSize = UDim2.fromOffset(0, grid_layout.AbsoluteContentSize.Y + 8)
+			end)
+
+			local key_names = {
+				"None", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+				"N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+				"Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+				"Space", "Tab", "CapsLock", "LeftShift", "RightShift", "LeftControl", "RightControl",
+				"LeftAlt", "RightAlt", "Up", "Down", "Left", "Right", "Insert", "Delete",
+				"Home", "End", "PageUp", "PageDown", "F1", "F2", "F3", "F4", "F5", "F6",
+				"F7", "F8", "F9", "F10", "F11", "F12",
+			}
+			local display_names = {
+				None = "Aucun", Zero = "0", One = "1", Two = "2", Three = "3", Four = "4",
+				Five = "5", Six = "6", Seven = "7", Eight = "8", Nine = "9", LeftShift = "L Shift",
+				RightShift = "R Shift", LeftControl = "L Ctrl", RightControl = "R Ctrl",
+				LeftAlt = "L Alt", RightAlt = "R Alt", CapsLock = "Caps",
+			}
+
+			for index, key_name in ipairs(key_names) do
+				local key_button = Instance.new("TextButton")
+				key_button.LayoutOrder = index
+				key_button.BackgroundColor3 = Color3.fromRGB(78, 96, 124)
+				key_button.BackgroundTransparency = 0.18
+				key_button.BorderSizePixel = 0
+				key_button.Font = Enum.Font.GothamMedium
+				key_button.Text = display_names[key_name] or key_name
+				key_button.TextColor3 = Color3.fromRGB(245, 248, 255)
+				key_button.TextSize = 12
+				key_button.Parent = key_grid
+				local key_corner = Instance.new("UICorner")
+				key_corner.CornerRadius = UDim.new(0, 8)
+				key_corner.Parent = key_button
+				key_button.Activated:Connect(function()
+					if key_name == "None" then
+						element:set_key(nil)
+					else
+						local selected_key = Enum["KeyCode"][key_name]
+						if selected_key then
+							element:set_key(selected_key)
+						end
+					end
+					stop_binding()
+				end)
+			end
+
+			return
+		end
 
 		local escape = Enum["KeyCode"]["Escape"]
 		local tilde = Enum["KeyCode"]["Tilde"]
@@ -3151,7 +3466,7 @@ do
 			true
 		)
 
-		moving = create_connection(mouse["Move"], function()
+		moving = create_connection(pointer_move, function()
 			local position = get_mouse_location(user_input_service)
 
 			actives["colorpicker_saturation"] = clamp((position["X"] - frame_position_x) / 163, 0, 1)
@@ -3178,7 +3493,7 @@ do
 			true
 		)
 
-		moving = create_connection(mouse["Move"], function()
+		moving = create_connection(pointer_move, function()
 			actives["colorpicker_hue"] =
 				clamp((get_mouse_location(user_input_service)["X"] - frame_position_x) / 158, 0, 1)
 			set_colorpicker_color(
@@ -3197,7 +3512,7 @@ do
 
 		set_colorpicker_transparency(clamp(1 - (position["X"] - frame_position_x) / 163, 0, 1), true)
 
-		moving = create_connection(mouse["Move"], function()
+		moving = create_connection(pointer_move, function()
 			set_colorpicker_transparency(
 				clamp(1 - (get_mouse_location(user_input_service)["X"] - frame_position_x) / 163, 0, 1),
 				true
@@ -3359,6 +3674,9 @@ do
 		end
 
 		local type = input["UserInputType"]
+		if type == Enum["UserInputType"]["Touch"] and input["Position"] then
+			pointer_position = vector2_new(input["Position"]["X"], input["Position"]["Y"])
+		end
 		if
 			(type ~= Enum["UserInputType"]["MouseButton1"] and type ~= Enum["UserInputType"]["Touch"])
 			or state ~= Enum["UserInputState"]["Begin"]
@@ -3482,13 +3800,15 @@ do
 			or actives["settings"] and click_connections[actives["settings"]["inside"]]
 			or nil
 
+		local menu_screen_position = frame["real_position"]
+		local menu_screen_size = frame["real_size"]
 		if
 			connections
 			or (
-					mouse_position_x > menu_position["X"]["Offset"]
-					and mouse_position_x < menu_position["X"]["Offset"] + frame["Size"]["X"]
+					mouse_position_x > menu_screen_position["X"]
+					and mouse_position_x < menu_screen_position["X"] + menu_screen_size["X"]
 				)
-				and (mouse_position_y > menu_position["Y"]["Offset"] and mouse_position_y < menu_position["Y"]["Offset"] + frame["Size"]["Y"])
+				and (mouse_position_y > menu_screen_position["Y"] and mouse_position_y < menu_screen_position["Y"] + menu_screen_size["Y"])
 		then
 			if not connections then
 				for object, connections in click_connections do
@@ -3537,10 +3857,10 @@ do
 					end
 				end
 
-				local fake_menu_position = frame["real_position"]
+				local fake_menu_position = menu_position
 				local abs = math["abs"]
 
-				moving = create_connection(mouse["Move"], function()
+				moving = create_connection(pointer_move, function()
 					if not drag_frame["Visible"] then
 						drag_frame["Visible"] = true
 						tween(drag_frame, show_transparency, circular, out, 0.05)
@@ -3558,9 +3878,9 @@ do
 					local new_mouse_position = get_mouse_location(user_input_service)
 					local new_position = udim2_new(
 						0,
-						fake_menu_position["X"] - (mouse_position_x - new_mouse_position["X"]),
+						fake_menu_position["X"]["Offset"] + (new_mouse_position["X"] - mouse_position_x) / ui_scale,
 						0,
-						fake_menu_position["Y"] - (mouse_position_y - new_mouse_position["Y"])
+						fake_menu_position["Y"]["Offset"] + (new_mouse_position["Y"] - mouse_position_y) / ui_scale
 					)
 
 					if
@@ -3613,7 +3933,7 @@ do
 					then
 						local fake_hud_position = hud_position
 
-						moving = create_connection(mouse["Move"], function()
+						moving = create_connection(pointer_move, function()
 							local new_mouse_position = get_mouse_location(user_input_service)
 							local new_position_x = fake_hud_position["X"] - (mouse_position_x - new_mouse_position["X"])
 							local new_position_y = fake_hud_position["Y"] - (mouse_position_y - new_mouse_position["Y"])
@@ -3644,14 +3964,16 @@ do
 
 		local is_up = input["Position"]["Z"] > 0
 
+		local menu_screen_position = frame["real_position"]
+		local menu_screen_size = frame["real_size"]
 		if
 			(
-				mouse_position_x > menu_position["X"]["Offset"]
-				and mouse_position_x < menu_position["X"]["Offset"] + frame["Size"]["X"]
+				mouse_position_x > menu_screen_position["X"]
+				and mouse_position_x < menu_screen_position["X"] + menu_screen_size["X"]
 			)
 			and (
-				mouse_position_y > menu_position["Y"]["Offset"]
-				and mouse_position_y < menu_position["Y"]["Offset"] + frame["Size"]["Y"]
+				mouse_position_y > menu_screen_position["Y"]
+				and mouse_position_y < menu_screen_position["Y"] + menu_screen_size["Y"]
 			)
 		then
 			for object, connections in scroll_connections do
@@ -3702,6 +4024,75 @@ do
 		end
 	end)
 
+	local touch_states = {}
+	local active_touch_state = nil
+	create_connection(user_input_service["InputBegan"], function(input)
+		if input["UserInputType"] == Enum["UserInputType"]["Touch"] then
+			local point = input["Position"]
+			pointer_position = vector2_new(point["X"], point["Y"])
+			local state = {
+				last_y = point["Y"],
+				accumulated = 0,
+				started = clock(),
+				moved = false,
+				long_press = false,
+			}
+			touch_states[input] = state
+			active_touch_state = state
+			delay(0.58, function()
+				if active_touch_state == state and menu_open and not state["moved"] and not state["long_press"] then
+					state["long_press"] = true
+					handle_right_click(nil, input)
+				end
+			end)
+		end
+	end)
+
+	create_connection(user_input_service["InputChanged"], function(input)
+		local input_type = input["UserInputType"]
+		if input_type ~= Enum["UserInputType"]["Touch"] and input_type ~= Enum["UserInputType"]["MouseMovement"] then
+			return
+		end
+
+		local point = input["Position"]
+		pointer_position = vector2_new(point["X"], point["Y"])
+		pointer_move:Fire()
+
+		if input_type ~= Enum["UserInputType"]["Touch"] then
+			return
+		end
+
+		local state = touch_states[input] or active_touch_state
+		if not state then
+			return
+		end
+
+		local delta_y = state["last_y"] - point["Y"]
+		state["last_y"] = point["Y"]
+		if math.abs(delta_y) >= 5 then
+			state["moved"] = true
+		end
+
+		if menu_open and state["moved"] and not moving then
+			state["accumulated"] += delta_y
+			while math.abs(state["accumulated"]) >= 24 do
+				local scroll_up = state["accumulated"] > 0
+				handle_scroll(nil, Enum["UserInputState"]["Change"], {
+					UserInputType = Enum["UserInputType"]["MouseWheel"],
+					Position = { Z = scroll_up and 1 or -1 },
+				})
+				state["accumulated"] -= scroll_up and 24 or -24
+			end
+		end
+	end)
+
+	create_connection(user_input_service["InputEnded"], function(input)
+		if input["UserInputType"] == Enum["UserInputType"]["Touch"] then
+			touch_states[input] = nil
+			active_touch_state = nil
+			pointer_position = nil
+		end
+	end)
 	local handle_hover = LPH_JIT_MAX(function()
 		local mouse_position = get_mouse_location(user_input_service)
 		local mouse_position_x = mouse_position["X"]
@@ -3718,13 +4109,15 @@ do
 			or actives["settings"] and hover_connections[actives["settings"]["inside"]]
 			or nil
 
+		local menu_screen_position = frame["real_position"]
+		local menu_screen_size = frame["real_size"]
 		if
 			connections
 			or (
-					mouse_position_x > menu_position["X"]["Offset"]
-					and mouse_position_x < menu_position["X"]["Offset"] + frame["Size"]["X"]
+					mouse_position_x > menu_screen_position["X"]
+					and mouse_position_x < menu_screen_position["X"] + menu_screen_size["X"]
 				)
-				and (mouse_position_y > menu_position["Y"]["Offset"] and mouse_position_y < menu_position["Y"]["Offset"] + frame["Size"]["Y"])
+				and (mouse_position_y > menu_screen_position["Y"] and mouse_position_y < menu_screen_position["Y"] + menu_screen_size["Y"])
 		then
 			if not connections then
 				for object, connections in hover_connections do
@@ -3889,14 +4282,16 @@ do
 		local mouse_position_x = mouse_position["X"]
 		local mouse_position_y = mouse_position["Y"]
 
+		local menu_screen_position = frame["real_position"]
+		local menu_screen_size = frame["real_size"]
 		if
 			(
-				mouse_position_x > menu_position["X"]["Offset"]
-				and mouse_position_x < menu_position["X"]["Offset"] + frame["Size"]["X"] * 1.5
+				mouse_position_x > menu_screen_position["X"]
+				and mouse_position_x < menu_screen_position["X"] + menu_screen_size["X"] * 1.5
 			)
 			and (
-				mouse_position_y > menu_position["Y"]["Offset"]
-				and mouse_position_y < menu_position["Y"]["Offset"] + frame["Size"]["Y"] * 1.5
+				mouse_position_y > menu_screen_position["Y"]
+				and mouse_position_y < menu_screen_position["Y"] + menu_screen_size["Y"] * 1.5
 			)
 		then
 			for object, connections in right_click_connections do
@@ -3948,6 +4343,7 @@ do
 	end)
 
 	local hovering = nil
+	local update_mobile_ui = nil
 
 	pop_menu = LPH_JIT_MAX(function(a)
 		if moving then
@@ -4023,12 +4419,14 @@ do
 		frame["Visible"] = not a
 		inside["Visible"] = not a
 
-		tween(frame, transparency, exponential, out, 0.18)
-		tween(inside, transparency, exponential, out, 0.18)
+		local glass_frame_transparency = menu_open and { Transparency = 0.70 } or hide_transparency
+		local glass_inside_transparency = menu_open and { Transparency = 0.66 } or hide_transparency
+		tween(frame, glass_frame_transparency, exponential, out, 0.28)
+		tween(inside, glass_inside_transparency, exponential, out, 0.28)
 		tween(logo, transparency, exponential, out, 0.18)
 		tween(juju_text, transparency, exponential, out, 0.18)
 		tween(build_text, transparency, exponential, out, 0.18)
-		tween(right_side, transparency, exponential, out, 0.18)
+		tween(right_side, glass_inside_transparency, exponential, out, 0.28)
 		tween(right_side_divider, transparency, exponential, out, 0.18)
 		tween(search_image, transparency, exponential, out, 0.18)
 		tween(themes_image, transparency, exponential, out, 0.18)
@@ -4113,9 +4511,175 @@ do
 				end
 			end)
 		else
-			hovering = create_connection(mouse["Move"], handle_hover)
+			hovering = create_connection(pointer_move, handle_hover)
+		end
+
+		if update_mobile_ui then
+			update_mobile_ui()
 		end
 	end)
+
+	pcall(function()
+		local previous_toggle = hui:FindFirstChild("HollowLiquidGlassToggle")
+		if previous_toggle then
+			previous_toggle:Destroy()
+		end
+		local previous_picker = hui:FindFirstChild("HollowMobileKeyPicker")
+		if previous_picker then
+			previous_picker:Destroy()
+		end
+		local previous_blur = cloneref(game:GetService("Lighting")):FindFirstChild("HollowLiquidGlassBlur")
+		if previous_blur then
+			previous_blur:Destroy()
+		end
+	end)
+
+	local mobile_toggle_gui = Instance.new("ScreenGui")
+	mobile_toggle_gui.Name = "HollowLiquidGlassToggle"
+	mobile_toggle_gui.ResetOnSpawn = false
+	mobile_toggle_gui.IgnoreGuiInset = false
+	mobile_toggle_gui.DisplayOrder = 1000000
+	mobile_toggle_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	mobile_toggle_gui.Parent = hui
+
+	local toggle_button = Instance.new("ImageButton")
+	toggle_button.Name = "HollowToggle"
+	toggle_button.AnchorPoint = Vector2.new(0.5, 0)
+	toggle_button.Position = UDim2.new(0.5, 0, 0, 10)
+	toggle_button.Size = UDim2.fromOffset(46, 46)
+	toggle_button.AutoButtonColor = false
+	toggle_button.BackgroundColor3 = Color3.fromRGB(205, 220, 245)
+	toggle_button.BackgroundTransparency = 0.22
+	toggle_button.Image = ""
+	toggle_button.ZIndex = 100
+	toggle_button.Parent = mobile_toggle_gui
+
+	local toggle_corner = Instance.new("UICorner")
+	toggle_corner.CornerRadius = UDim.new(0, 14)
+	toggle_corner.Parent = toggle_button
+
+	local toggle_stroke = Instance.new("UIStroke")
+	toggle_stroke.Color = Color3.fromRGB(245, 249, 255)
+	toggle_stroke.Transparency = 0.28
+	toggle_stroke.Thickness = 1.25
+	toggle_stroke.Parent = toggle_button
+
+	local toggle_gradient = Instance.new("UIGradient")
+	toggle_gradient.Rotation = 35
+	toggle_gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(245, 248, 255)),
+		ColorSequenceKeypoint.new(0.48, Color3.fromRGB(155, 181, 220)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(90, 112, 150)),
+	})
+	toggle_gradient.Parent = toggle_button
+
+	local toggle_logo = Instance.new("ImageLabel")
+	toggle_logo.Name = "HollowLogo"
+	toggle_logo.BackgroundTransparency = 1
+	toggle_logo.AnchorPoint = Vector2.new(0.5, 0.5)
+	toggle_logo.Position = UDim2.fromScale(0.5, 0.5)
+	toggle_logo.Size = UDim2.fromScale(0.72, 0.72)
+	toggle_logo.ScaleType = Enum.ScaleType.Fit
+	toggle_logo.ZIndex = 101
+	toggle_logo.Parent = toggle_button
+
+	local logo_asset = nil
+	pcall(function()
+		if type(getcustomasset) == "function" then
+			logo_asset = getcustomasset(file_path .. "/assets/hollow_logo.png")
+		elseif type(getsynasset) == "function" then
+			logo_asset = getsynasset(file_path .. "/assets/hollow_logo.png")
+		end
+	end)
+	if logo_asset then
+		toggle_logo.Image = logo_asset
+		toggle_logo.ImageColor3 = Color3.fromRGB(255, 255, 255)
+	else
+		local logo_fallback = Instance.new("TextLabel")
+		logo_fallback.BackgroundTransparency = 1
+		logo_fallback.Size = UDim2.fromScale(1, 1)
+		logo_fallback.Font = Enum.Font.GothamBold
+		logo_fallback.Text = "H"
+		logo_fallback.TextColor3 = Color3.fromRGB(255, 255, 255)
+		logo_fallback.TextSize = 23
+		logo_fallback.ZIndex = 102
+		logo_fallback.Parent = toggle_button
+	end
+
+	local liquid_blur = nil
+	pcall(function()
+		liquid_blur = Instance.new("BlurEffect")
+		liquid_blur.Name = "HollowLiquidGlassBlur"
+		liquid_blur.Size = 0
+		liquid_blur.Enabled = false
+		liquid_blur.Parent = cloneref(game:GetService("Lighting"))
+	end)
+
+	local function animate_mobile_toggle()
+		local opened = menu_open
+		local duration = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+		pcall(function()
+			tween_service:Create(toggle_button, duration, {
+				BackgroundTransparency = opened and 0.12 or 0.26,
+				Size = opened and UDim2.fromOffset(50, 50) or UDim2.fromOffset(46, 46),
+			}):Play()
+			tween_service:Create(toggle_logo, duration, {
+				Rotation = opened and 8 or 0,
+			}):Play()
+			tween_service:Create(toggle_stroke, duration, {
+				Transparency = opened and 0.08 or 0.28,
+			}):Play()
+		end)
+
+		if liquid_blur then
+			if opened then
+				liquid_blur.Enabled = true
+				pcall(function()
+					tween_service:Create(liquid_blur, duration, { Size = 11 }):Play()
+				end)
+			else
+				pcall(function()
+					tween_service:Create(liquid_blur, duration, { Size = 0 }):Play()
+				end)
+				delay(0.32, function()
+					if not menu_open and liquid_blur then
+						liquid_blur.Enabled = false
+					end
+				end)
+			end
+		end
+	end
+
+	update_mobile_ui = animate_mobile_toggle
+	toggle_button.Activated:Connect(function()
+		pop_menu()
+	end)
+
+	local function refresh_mobile_layout()
+		local viewport = camera["ViewportSize"]
+		if mobile_layout then
+			ui_scale = clamp(
+				math.min(0.82, (viewport["X"] - 24) / 575, (viewport["Y"] - 44) / 450),
+				0.38,
+				0.82
+			)
+		else
+			ui_scale = 1
+		end
+		menu_position = udim2_new(
+			0,
+			(viewport["X"] / ui_scale - 575) / 2,
+			0,
+			(viewport["Y"] / ui_scale - 450) / 2
+		)
+		frame["Position"] = menu_position
+		drag_frame["Position"] = menu_position
+		update_proxy_root(frame)
+		update_proxy_root(drag_frame)
+	end
+
+	create_connection(camera:GetPropertyChangedSignal("ViewportSize"), refresh_mobile_layout)
+	animate_mobile_toggle()
 
 	create_connection(
 		user_input_service["InputBegan"],
@@ -5402,7 +5966,7 @@ do
 
 				create_click_connection(parent, slider_border, function(mouse_position)
 					local min, max, decimals = properties["min"], properties["max"], properties["decimals"]
-					moving = create_connection(mouse["Move"], function()
+					moving = create_connection(pointer_move, function()
 						new_element:set_slider(
 							round(
 								min
@@ -6170,6 +6734,7 @@ do
 	end
 
 	function element:set_key(value)
+		self["key"] = value
 		local drawings = self["drawings"]
 		local keybind_border = drawings["keybind_border"]
 		local keybind_inside = drawings["keybind_inside"]
