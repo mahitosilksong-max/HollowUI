@@ -4101,7 +4101,7 @@ do
 		local mouse_position_y = mouse_position["Y"]
 
 		cursor["Position"] = udim2_new(0, mouse_position["X"], 0, mouse_position["Y"])
-		user_input_service["MouseIconEnabled"] = false
+		user_input_service["MouseIconEnabled"] = not user_input_service["TouchEnabled"]
 
 		local connections = searching and hover_connections[search_out]
 			or actives["colorpicker"] and hover_connections[colorpicker_border]
@@ -4412,10 +4412,12 @@ do
 		local half_transparency = menu_open and half_transparency or hide_transparency
 		local transparency = menu_open and show_transparency or hide_transparency
 
-		tween(cursor, transparency, exponential, out, 0.18)
+		if user_input_service["TouchEnabled"] then
+			tween(cursor, transparency, exponential, out, 0.18)
+		end
 
 		local mouse_position = get_mouse_location(user_input_service)
-		user_input_service["MouseIconEnabled"] = not menu_open
+		user_input_service["MouseIconEnabled"] = not menu_open or not user_input_service["TouchEnabled"]
 		cursor["Position"] = udim2_new(0, mouse_position["X"], 0, mouse_position["Y"])
 
 		frame["Visible"] = not a
@@ -4542,6 +4544,7 @@ do
 	mobile_toggle_gui.IgnoreGuiInset = false
 	mobile_toggle_gui.DisplayOrder = 1000000
 	mobile_toggle_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	mobile_toggle_gui.Enabled = user_input_service["TouchEnabled"]
 	mobile_toggle_gui.Parent = hui
 
 	local toggle_button = Instance.new("ImageButton")
@@ -5127,6 +5130,7 @@ do
 			["name"] = name,
 			["side"] = side,
 			["size"] = size,
+			["y"] = y_position or 0,
 			["total_y_size"] = 10,
 			["elements"] = {},
 		}, section)
@@ -5212,6 +5216,48 @@ do
 		tab["sections"][name] = new_section
 
 		return new_section
+	end
+
+	function group:fit_tab(tab)
+		local h = tab["frame"]["real_size"]["Y"] / ui_scale
+		if h <= 0 then
+			return
+		end
+		tab["fitted"] = true
+		for side = 1, 2 do
+			local list = {}
+			for _, s in tab["sections"] do
+				if s["side"] == side and s["y"] and s["border"] then
+					list[#list + 1] = s
+				end
+			end
+			table.sort(list, function(a, b)
+				return a["y"] < b["y"]
+			end)
+			local total = 0
+			for i = 1, #list do
+				total += list[i]["total_y_size"] + 20
+			end
+			local spare = #list > 0 and math.max(h - total, 0) / #list or 0
+			local y = 0
+			for i = 1, #list do
+				local s = list[i]
+				local size = (s["total_y_size"] + 20 + spare) / h
+				if i == #list then
+					size = math.max(size, 1 - y)
+				end
+				s["border"]["Position"] = udim2_new(side == 1 and 0 or 0.5, side == 1 and 0 or 5, y, y ~= 0 and 10 or 0)
+				s["border"]["Size"] = udim2_new(0.5, -5, size, y ~= 0 and -10 or 0)
+				s["size"] = size
+				y += size
+			end
+		end
+	end
+
+	function group:fit_sections()
+		for _, tab in self["tabs"] do
+			self:fit_tab(tab)
+		end
 	end
 
 	local panel_section = {}
@@ -6954,6 +7000,11 @@ do
 		end
 
 		self["total_y_size"] = total_size
+
+		local tab = self["y"] and self["tab"]
+		if tab and tab["fitted"] then
+			tab["group"]:fit_tab(tab)
+		end
 	end
 
 	function section:destroy()
