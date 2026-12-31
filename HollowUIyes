@@ -9299,6 +9299,7 @@ do
 
 		-- >> ( data )
 
+		;(function()
 		local s, data = pcall(function()
 			return http_service:JSONDecode(readfile(file_path .. "/data.dat"))
 		end)
@@ -9343,6 +9344,7 @@ do
 				})
 			)
 		end
+		end)()
 	end
 end
 
